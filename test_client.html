@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GDM WebSocket Test Client</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            margin-top: 0;
+        }
+        h2 {
+            color: #666;
+            font-size: 18px;
+            margin-top: 0;
+        }
+        .status {
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 10px;
+            font-weight: bold;
+        }
+        .status.disconnected {
+            background: #ffebee;
+            color: #c62828;
+        }
+        .status.connected {
+            background: #e8f5e9;
+            color: #2e7d32;
+        }
+        .status.authenticated {
+            background: #e3f2fd;
+            color: #1565c0;
+        }
+        button {
+            background: #2196F3;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            margin-right: 10px;
+            margin-bottom: 10px;
+        }
+        button:hover {
+            background: #1976D2;
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        input, select {
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+            margin-right: 10px;
+            margin-bottom: 10px;
+        }
+        .log {
+            background: #263238;
+            color: #aed581;
+            padding: 15px;
+            border-radius: 4px;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            max-height: 400px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+        }
+        .log-entry {
+            margin-bottom: 5px;
+            padding: 2px 0;
+        }
+        .log-entry.sent {
+            color: #81c784;
+        }
+        .log-entry.received {
+            color: #64b5f6;
+        }
+        .log-entry.error {
+            color: #e57373;
+        }
+        .log-entry.info {
+            color: #fff176;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+            color: #666;
+        }
+        .info-box {
+            background: #f5f5f5;
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 10px;
+            font-size: 12px;
+        }
+        .info-box strong {
+            color: #333;
+        }
+    </style>
+</head>
+<body>
+    <h1>🔌 GDM WebSocket Test Client</h1>
+    
+    <div class="container">
+        <h2>Connection</h2>
+        <div id="status" class="status disconnected">Disconnected</div>
+        <button id="connectBtn" onclick="connect()">Connect</button>
+        <button id="disconnectBtn" onclick="disconnect()" disabled>Disconnect</button>
+        <button onclick="clearLog()">Clear Log</button>
+    </div>
+    
+    <div class="container">
+        <h2>Authentication</h2>
+        <div class="info-box">
+            <strong>App ID:</strong> <span id="appId">-</span><br>
+            <strong>Security Mode:</strong> <span id="securityMode">0</span><br>
+            <strong>Status:</strong> <span id="authStatus">Not authenticated</span>
+        </div>
+        <div class="form-group">
+            <label for="secretCodeInput">Secret Code (from GDM UI):</label>
+            <input type="text" id="secretCodeInput" placeholder="Enter 4-digit code" maxlength="4" pattern="[0-9]{4}">
+            <select id="securityModeSelect">
+                <option value="0">Security Mode 0 (Plain)</option>
+                <option value="1">Security Mode 1 (AES-256 + SHA-256)</option>
+                <option value="2">Security Mode 2 (AES-256 + ECDH)</option>
+            </select>
+            <button onclick="authenticate()" id="authBtn" disabled>Authenticate</button>
+        </div>
+    </div>
+    
+    <div class="container">
+        <h2>Test Operations</h2>
+        <button onclick="sendTokenDetectionAck()" disabled id="tokenAckBtn">Send Token Detection Ack</button>
+        <button onclick="sendCertificateAck()" disabled id="certAckBtn">Send Certificate Ack</button>
+    </div>
+    
+    <div class="container">
+        <h2>Communication Log</h2>
+        <div id="log" class="log"></div>
+    </div>
+
+    <script>
+        let ws = null;
+        let appId = null;
+        let isAuthenticated = false;
+
+        function log(message, type = 'info') {
+            const logDiv = document.getElementById('log');
+            const entry = document.createElement('div');
+            entry.className = `log-entry ${type}`;
+            const timestamp = new Date().toLocaleTimeString();
+            entry.textContent = `[${timestamp}] ${message}`;
+            logDiv.appendChild(entry);
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+
+        function updateStatus(status, className) {
+            const statusDiv = document.getElementById('status');
+            statusDiv.textContent = status;
+            statusDiv.className = `status ${className}`;
+        }
+
+        function updateUI() {
+            document.getElementById('connectBtn').disabled = ws !== null;
+            document.getElementById('disconnectBtn').disabled = ws === null;
+            document.getElementById('authBtn').disabled = ws === null || appId === null || isAuthenticated;
+            document.getElementById('tokenAckBtn').disabled = !isAuthenticated;
+            document.getElementById('certAckBtn').disabled = !isAuthenticated;
+        }
+
+        function connect() {
+            log('Connecting to ws://localhost:49368/GDM...', 'info');
+            ws = new WebSocket('http://127.0.0.1:49368');
+            ws.binaryType = 'arraybuffer';
+
+            ws.onopen = () => {
+                log('✅ Connected to GDM', 'info');
+                updateStatus('Connected', 'connected');
+                updateUI();
+            };
+
+            ws.onmessage = (event) => {
+                handleMessage(event.data);
+            };
+
+            ws.onerror = (error) => {
+                log(`❌ WebSocket error: ${error}`, 'error');
+            };
+
+            ws.onclose = () => {
+                log('🔌 Disconnected from GDM', 'info');
+                updateStatus('Disconnected', 'disconnected');
+                ws = null;
+                appId = null;
+                isAuthenticated = false;
+                document.getElementById('appId').textContent = '-';
+                document.getElementById('authStatus').textContent = 'Not authenticated';
+                updateUI();
+            };
+        }
+
+        function disconnect() {
+            if (ws) {
+                ws.close();
+            }
+        }
+
+        function handleMessage(data) {
+            const buffer = new Uint8Array(data);
+            
+            // Parse TLV packet
+            const tag = buffer[0];
+            const length = (buffer[1] << 24) | (buffer[2] << 16) | (buffer[3] << 8) | buffer[4];
+            const valueBytes = buffer.slice(5, 5 + length);
+            const valueStr = new TextDecoder().decode(valueBytes);
+            const value = JSON.parse(valueStr);
+
+            log(`📥 Received Tag 0x${tag.toString(16).toUpperCase().padStart(2, '0')}: ${valueStr}`, 'received');
+
+            switch (tag) {
+                case 0x81: // Application Pairing Request
+                    handlePairingRequest(value);
+                    break;
+                case 0x83: // Key Exchange Request
+                    handleKeyExchangeRequest(value);
+                    break;
+                case 0x91: // Token Detection Event
+                    handleTokenDetection(value);
+                    break;
+                case 0x93: // Certificate Event
+                    handleCertificateEvent(value);
+                    break;
+                case 0x97: // Execute Operation Response
+                    handleExecuteResponse(value);
+                    break;
+                case 0x99: // Error Message
+                    handleError(value);
+                    break;
+                default:
+                    log(`⚠️ Unknown tag: 0x${tag.toString(16)}`, 'info');
+            }
+        }
+
+        function handlePairingRequest(value) {
+            appId = value.appId;
+            document.getElementById('appId').textContent = appId;
+            log(`🔐 Pairing request received. AppID: ${appId}`, 'info');
+            log(`📱 Enter the secret code shown in GDM UI`, 'info');
+            updateUI();
+        }
+
+        function handleKeyExchangeRequest(value) {
+            log(`🔑 Key exchange request received`, 'info');
+            log(`📝 Server public key: ${value.serverpublicKey}`, 'info');
+            // TODO: Implement ECDH key exchange
+        }
+
+        function handleTokenDetection(value) {
+            const eventType = value.eventCode === 1 ? 'Connected' : 'Removed';
+            log(`🔌 Token ${eventType}: ${value.tokenSerialNumber}`, 'info');
+            log(`   Slot: ${value.slotDescription}`, 'info');
+            log(`   Status: ${value.statusCode} - ${value.remark}`, 'info');
+        }
+
+        function handleCertificateEvent(value) {
+            log(`📜 Certificate event received`, 'info');
+            log(`   Token: ${value.tokenSerialNumber}`, 'info');
+            log(`   Certificates: ${value.certificates.length}`, 'info');
+            value.certificates.forEach((cert, i) => {
+                log(`   [${i+1}] ${cert.commonName} (${cert.keyUsage})`, 'info');
+            });
+        }
+
+        function handleExecuteResponse(value) {
+            log(`✅ Execute operation response`, 'info');
+            log(`   Status: ${value.statusCode}`, 'info');
+        }
+
+        function handleError(value) {
+            log(`❌ Error: ${value.statusCode} - ${value.remark}`, 'error');
+        }
+
+        function authenticate() {
+            const secretCode = document.getElementById('secretCodeInput').value;
+            const securityMode = parseInt(document.getElementById('securityModeSelect').value);
+
+            if (secretCode.length !== 4) {
+                alert('Please enter a 4-digit secret code');
+                return;
+            }
+
+            const packet = createTLVPacket(0x82, {
+                appId: appId,
+                secretCode: secretCode,
+                securityMode: securityMode,
+                statusCode: 0
+            });
+
+            sendPacket(packet);
+            log(`🔐 Sending authentication (Mode ${securityMode})...`, 'sent');
+
+            // Mark as authenticated (will be confirmed by server)
+            isAuthenticated = true;
+            document.getElementById('authStatus').textContent = 'Authenticated';
+            document.getElementById('securityMode').textContent = securityMode;
+            updateStatus('Authenticated', 'authenticated');
+            updateUI();
+        }
+
+        function sendTokenDetectionAck() {
+            const packet = createTLVPacket(0x92, {
+                appId: appId,
+                statusCode: 1,
+                remark: 'Success'
+            });
+            sendPacket(packet);
+            log('📤 Sent token detection acknowledgment', 'sent');
+        }
+
+        function sendCertificateAck() {
+            const packet = createTLVPacket(0x94, {
+                appId: appId,
+                statusCode: 0,
+                remark: 'Success'
+            });
+            sendPacket(packet);
+            log('📤 Sent certificate acknowledgment', 'sent');
+        }
+
+        function createTLVPacket(tag, value) {
+            const valueStr = JSON.stringify(value);
+            const valueBytes = new TextEncoder().encode(valueStr);
+            const length = valueBytes.length;
+
+            const packet = new Uint8Array(5 + length);
+            packet[0] = tag;
+            packet[1] = (length >> 24) & 0xFF;
+            packet[2] = (length >> 16) & 0xFF;
+            packet[3] = (length >> 8) & 0xFF;
+            packet[4] = length & 0xFF;
+            packet.set(valueBytes, 5);
+
+            return packet;
+        }
+
+        function sendPacket(packet) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(packet);
+            } else {
+                log('❌ WebSocket not connected', 'error');
+            }
+        }
+
+        function clearLog() {
+            document.getElementById('log').innerHTML = '';
+        }
+
+        // Initialize UI
+        updateUI();
+        log('🚀 GDM WebSocket Test Client ready', 'info');
+        log('📝 Click "Connect" to start', 'info');
+    </script>
+</body>
+</html>
